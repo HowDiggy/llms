@@ -1,0 +1,60 @@
+services:
+  vllm:
+    image: nvcr.io/nvidia/vllm:25.11-py3
+    container_name: vllm-gpt-oss
+    runtime: nvidia
+    restart: unless-stopped
+    
+    environment:
+      # --- AUTH ---
+      - HUGGING_FACE_HUB_TOKEN=${HF_TOKEN}
+      - HF_TOKEN=${HF_TOKEN}
+      
+      # --- CACHE (Critical for Harmony) ---
+      - XDG_CACHE_HOME=/root/.cache
+      - TIKTOKEN_RS_CACHE_DIR=/root/.cache/tiktoken
+      
+      # --- BLACKWELL OPTIMIZATIONS (The "Secret Sauce") ---
+      # Enable the V1 engine (required for Blackwell performance)
+      - VLLM_USE_V1=1
+      # Enable specific FP4 kernels for MoE models on GB10
+      - VLLM_USE_FLASHINFER_MOE_FP4=1
+      
+      # --- HARDWARE CONFIG ---
+      - NVIDIA_VISIBLE_DEVICES=all
+      - VLLM_WORKER_MULTIPROC_METHOD=spawn
+      - NCCL_P2P_DISABLE=1
+      # NO "TORCH_CUDA_ARCH_LIST" NEEDED - This image supports sm_121a natively!
+    
+    volumes:
+      # Persist the massive model weights so you don't re-download 70GB+
+      - /home/paulo/infrastructure/gpt-oss-120b/models:/root/.cache/huggingface
+      - /home/paulo/infrastructure/gpt-oss-120b/cache/tiktoken:/root/.cache/tiktoken
+      - /dev/shm:/dev/shm
+    
+    ports:
+      - "8000:8000"
+    
+    # Tuned Command for GB10 / MXFP4
+    command: >
+      vllm serve openai/gpt-oss-120b
+      --quantization mxfp4
+      --dtype bfloat16
+      --trust-remote-code
+      --max-model-len 131072
+      --gpu-memory-utilization 0.95
+      --enforce-eager
+      --tensor-parallel-size 1
+      --served-model-name gpt-oss-120b
+      --enable-prefix-caching
+    
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+    # Grace Blackwell needs massive shared memory for tensor operations
+    shm_size: '32gb'
